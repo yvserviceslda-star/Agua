@@ -130,6 +130,7 @@ async function todos(t){const out=[];for(let i=0;;i+=1000){const r=await sb.from
 async function carregar(){
  if(DEMO){try{D=JSON.parse(localStorage.getItem('bm2_demo'))||demoDados()}catch{D=demoDados()}}
  else{const ts=Object.keys(D),rs=await Promise.all(ts.map(todos));ts.forEach((t,i)=>D[t]=rs[i])}
+ for(const t of['facturas','pagamentos'])D[t]=D[t].filter(r=>!r.anulado_em);
  cfg={...PADRAO};D.config.forEach(x=>cfg[x.chave]=x.valor);calcular();render()}
 async function gravar(fn){try{await fn();if(DEMO)guardarDemo();await carregar();return true}catch(e){toast('Erro: '+e.message);return false}}
 const ok=r=>{if(r.error)throw new Error(r.error.code==='23505'?'Já existe (número, referência, e-mail ou factura deste mês).':r.error.message);return r};
@@ -230,6 +231,7 @@ function pagarModal(x){
   {k:'metodo',label:'Como pagou',opts:['E-Mola','Millennium BIM','M-Pesa','Dinheiro','Outro'].map(v=>[v,v])},{k:'referencia',label:'Referência da transacção (se houver)'}],
  async o=>{if(!o.cliente)return'Escolha o cliente.';if(!(+o.valor>0)||!o.data)return'Indique o valor e o dia.';
   if(o.referencia&&D.pagamentos.some(p=>p.referencia===o.referencia))return'Essa referência já foi registada.';
+  if(D.pagamentos.some(p=>p.cliente_id===o.cliente&&Number(p.valor)===+o.valor&&p.data===o.data)&&!confirm('Este cliente já tem um pagamento de '+mt(o.valor)+' nesse dia. Registar outra vez?'))return'Pagamento não registado.';
   if(!await gravar(()=>inserir('pagamentos',{id:uid(),cliente_id:o.cliente,valor:+o.valor,data:o.data,metodo:o.metodo,referencia:o.referencia||null})))return'Não foi possível guardar.';toast('✅ Pagamento registado')},'Confirmar pagamento')}
 
 function fichaModal(id){const x=C.get(id),u=ultima(x),fecha=()=>ov.remove();
@@ -239,8 +241,26 @@ function fichaModal(id){const x=C.get(id),u=ultima(x),fecha=()=>ov.remove();
   h('div',{class:'dois'},btn('💰 Registar pagamento',()=>{fecha();pagarModal(x)},'pri'),btn('✏️ Editar',()=>{fecha();clienteModal(x.c)})),
   u?h('div',{class:'dois'},btn('🖨 Factura',()=>imprimir([[x,u]])),x.saldo>0?wa(x,u):null):null,
   h('h4',{},'Facturas'),x.linhas.length?x.linhas.slice().reverse().map((l,i)=>h('div',{class:'item'},h('div',{class:'cresce'},h('b',{},MESES[l.f.mes-1]+' '+l.f.ano),h('span',{class:'mut'},(l.f.leitura_act-l.f.leitura_ant)+' m³ · leitura '+l.f.leitura_ant+' → '+l.f.leitura_act+(l.multa?' · multa '+mt(l.multa):''))),h('b',{},mt(l.f.valor+l.multa)),btn('🖨',()=>imprimir([[x,l]]),'x'),
-    admin&&l.multa?btn('Perdoar',()=>acao('Perdoar a multa?',()=>alterar('facturas',l.f.id,{sem_multa:true})),'x'):null,admin&&i===0?btn('🗑',()=>acao('Apagar a última factura?',()=>apagar('facturas',l.f.id)),'x'):null)):h('p',{class:'mut'},'Ainda sem facturas.'),
-  h('h4',{},'Pagamentos'),x.ps.length?x.ps.slice().reverse().map(p=>h('div',{class:'item'},h('div',{class:'cresce'},h('b',{},mt(p.valor)),h('span',{class:'mut'},fmtD(p.data)+' · '+(p.metodo||''))),admin?btn('🗑',()=>acao('Apagar este pagamento?',()=>apagar('pagamentos',p.id)),'x'):null)):h('p',{class:'mut'},'Ainda sem pagamentos.'))}
+    admin&&l.multa?btn('Perdoar',()=>acao('Perdoar a multa?',()=>alterar('facturas',l.f.id,{sem_multa:true})),'x'):null,admin&&i===0?btn('Anular',()=>anularModal('facturas',l.f.id,'a factura de '+MESES[l.f.mes-1],fecha),'x'):null)):h('p',{class:'mut'},'Ainda sem facturas.'),
+  h('h4',{},'Pagamentos'),x.ps.length?x.ps.slice().reverse().map(p=>h('div',{class:'item'},h('div',{class:'cresce'},h('b',{},mt(p.valor)),h('span',{class:'mut'},fmtD(p.data)+' · '+(p.metodo||''))),admin?btn('Anular',()=>anularModal('pagamentos',p.id,'o pagamento de '+mt(p.valor),fecha),'x'):null)):h('p',{class:'mut'},'Ainda sem pagamentos.'))}
+
+function anularModal(t,id,oque,fecha){modal('Anular '+oque,[{info:'O registo deixa de contar, mas fica guardado no histórico.'},{k:'motivo',label:'Motivo'}],
+ async o=>{if(!o.motivo)return'Escreva o motivo.';if(!await gravar(()=>alterar(t,id,{anulado_em:new Date().toISOString(),motivo:o.motivo})))return'Não foi possível anular.';fecha();toast('Anulado')},'Anular')}
+
+async function copia(){try{const o={data:new Date().toISOString()};
+  for(const t of[...Object.keys(D),...(DEMO?[]:['auditoria'])])o[t]=DEMO?D[t]:await todos(t);
+  h('a',{href:URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:'application/json'})),download:'copia-agua-'+hoje()+'.json'}).click();toast('Cópia descarregada. Guarde-a num lugar seguro.')}
+ catch(e){toast('Erro na cópia: '+e.message)}}
+
+const NOMES={clientes:'cliente',facturas:'factura',pagamentos:'pagamento',config:'definição',equipa:'membro da equipa'};
+async function historico(){const r=await sb.from('auditoria').select('*').order('id',{ascending:false}).limit(100);
+ if(r.error)return toast('Erro: '+r.error.message+' (executou o fase1.sql?)');
+ const ov=folhaModal(h('div',{class:'topo'},h('h3',{class:'cresce'},'Histórico de actividade'),btn('✕',()=>ov.remove(),'x')),
+  r.data.length?r.data.map(a=>{const d=a.depois||a.antes||{},c=D.clientes.find(c=>c.id===(a.tabela==='clientes'?d.id:d.cliente_id));
+   const accao=a.depois?.anulado_em&&!a.antes?.anulado_em?'Anulou':{INSERT:'Registou',UPDATE:'Alterou',DELETE:'Apagou'}[a.accao];
+   const mud=a.accao==='UPDATE'?Object.keys(d).filter(k=>JSON.stringify(a.antes[k])!==JSON.stringify(d[k])&&!k.startsWith('anulado')).map(k=>k+': '+(a.antes[k]??'—')+' → '+(d[k]??'—')).join(' · '):'';
+   return h('div',{class:'item'},h('div',{class:'cresce'},h('b',{},accao+' '+NOMES[a.tabela]+(c?' · '+c.nome:d.chave?' · '+d.chave:d.email?' · '+d.email:'')),
+    h('span',{class:'mut'},new Date(a.quando).toLocaleString('pt-PT')+' · '+a.quem+(d.valor!=null&&a.tabela!=='config'?' · '+mt(d.valor):'')),mud?h('span',{class:'mut'},mud):null))}):h('p',{class:'mut'},'Ainda sem actividade.'))}
 
 // ---------- peças ----------
 const avatar=x=>h('div',{class:'av '+x.estado},x.c.nome.trim().charAt(0).toUpperCase());
@@ -319,6 +339,7 @@ function mais(v){const R={empresa:'Nome da empresa',endereco:'Endereço',nuit:'N
     for(const k of['preco_min_m3','preco_m3','multa_pct','prazo_dias'])if(o[k]===''||!(+o[k]>=0))return R[k]+': valor inválido.';
     const rows=Object.entries(o).map(([chave,valor])=>({chave,valor}));
     if(!await gravar(async()=>{if(DEMO)D.config=rows;else ok(await sb.from('config').upsert(rows))}))return'Não foi possível guardar.'}),'largo')))}
+ if(admin)v.append(titulo('Segurança'),cartao(btn('💾 Descarregar cópia de segurança',copia,'largo'),DEMO?null:btn('🕓 Histórico de actividade',historico,'largo')));
  v.append(titulo('A minha conta'),cartao(btn('⬇ Exportar lista de saldos',exportar,'largo'),DEMO?null:btn('🔑 Mudar palavra-passe',()=>modal('Nova palavra-passe',[{k:'p',label:'Mínimo 8 caracteres',type:'password'}],async o=>{if(o.p.length<8)return'Use pelo menos 8 caracteres.';const r=await sb.auth.updateUser({password:o.p});if(r.error)return r.error.message;toast('Palavra-passe mudada')}),'largo'),DEMO?null:btn('Sair',()=>sb.auth.signOut(),'largo')))}
 
 const PAGS={inicio:['🏠','Início',inicio],clientes:['👥','Clientes',clientes],leituras:['💧','Leituras',leituras],pagamentos:['💰','Pagamentos',pagamentos],mais:['⚙️','Mais',mais]};
